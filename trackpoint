@@ -1,0 +1,215 @@
+#!/bin/bash
+
+# TrackPoint Configuration Tool for Wayland (Sway)
+# Configures ThinkPad TrackPoint using swaymsg/libinput
+
+CONFIG_FILE="$HOME/.config/trackpoint.conf"
+PROFILE_DIR="$HOME/.config/trackpoint-profiles"
+DEVICE_ID="2:10:TPPS/2_IBM_TrackPoint"
+
+# Colors for TUI
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[0;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+BOLD='\033[1m'
+NC='\033[0m'
+
+mkdir -p "$PROFILE_DIR"
+[ ! -f "$CONFIG_FILE" ] && echo "POINTER=5 SCROLL=5 ACCEL=50 NATURAL_SCROLL=0" > "$CONFIG_FILE"
+
+get_current_settings() {
+    swaymsg -t get_inputs | jq -r --arg dev "$DEVICE_ID" '
+        .[] | select(.identifier == $dev) | .libinput
+    '
+}
+
+load_config() {
+    if [ -f "$CONFIG_FILE" ]; then
+        source "$CONFIG_FILE"
+    else
+        POINTER=5
+        SCROLL=5
+        ACCEL=50
+        NATURAL_SCROLL=0
+    fi
+}
+
+apply_settings() {
+    # Pointer speed: 1-10 → -1.0 to 1.0
+    # 1 = slowest (-1.0), 10 = fastest (1.0), 5 = default (0.0)
+    local accel_speed=$(echo "scale=2; ($POINTER - 5) * 0.2" | bc)
+    
+    # Scroll factor: 1-10 → 0.1 to 2.0
+    # 1 = slowest (0.1), 10 = fastest (2.0), 5 = default (1.0)
+    local scroll_factor=$(echo "scale=2; $SCROLL * 0.2" | bc)
+    
+    # Acceleration: 0-100, affects acceleration profile
+    # For now, just affects scroll_factor sensitivity
+    
+    swaymsg input "$DEVICE_ID" accel_speed "$accel_speed"
+    swaymsg input "$DEVICE_ID" scroll_factor "$scroll_factor"
+    
+    if [ "$NATURAL_SCROLL" = "1" ]; then
+        swaymsg input "$DEVICE_ID" natural_scroll enabled
+    else
+        swaymsg input "$DEVICE_ID" natural_scroll disabled
+    fi
+    
+    echo "Settings applied: pointer=$POINTER, scroll=$SCROLL, accel=$ACCEL, natural=$NATURAL_SCROLL"
+}
+
+save_config() {
+    echo "POINTER=$POINTER SCROLL=$SCROLL ACCEL=$ACCEL NATURAL_SCROLL=$NATURAL_SCROLL" > "$CONFIG_FILE"
+    echo "Configuration saved to $CONFIG_FILE"
+}
+
+show_menu() {
+    load_config
+    clear
+    echo -e "${CYAN}${BOLD}=== TrackPoint Configuration (Wayland) ===${NC}"
+    echo -e "${YELLOW}Device: $DEVICE_ID${NC}"
+    echo ""
+    
+    # Show current libinput settings
+    echo -e "${BLUE}Current Settings (from libinput):${NC}"
+    get_current_settings | while read line; do
+        echo -e "  $line"
+    done
+    echo ""
+    
+    echo -e "${BLUE}Saved Configuration:${NC}"
+    echo -e "  Pointer Speed: ${GREEN}$POINTER${NC}/10"
+    echo -e "  Scroll Speed:  ${GREEN}$SCROLL${NC}/10"
+    echo -e "  Acceleration:  ${GREEN}$ACCEL${NC}/100"
+    echo -e "  Natural Scroll: ${GREEN}$([ "$NATURAL_SCROLL" = "1" ] && echo "ON" || echo "OFF")${NC}"
+    echo ""
+    
+    echo -e "${BOLD}Options:${NC}"
+    echo -e "  ${CYAN}1${NC} - Set Pointer Speed (1-10)"
+    echo -e "  ${CYAN}2${NC} - Set Scroll Speed (1-10)"
+    echo -e "  ${CYAN}3${NC} - Set Acceleration (0-100)"
+    echo -e "  ${CYAN}4${NC} - Toggle Natural Scroll"
+    echo -e "  ${CYAN}5${NC} - Apply Settings"
+    echo -e "  ${CYAN}6${NC} - Save Configuration"
+    echo -e "  ${CYAN}7${NC} - Save Profile"
+    echo -e "  ${CYAN}8${NC} - Load Profile"
+    echo -e "  ${CYAN}9${NC} - Delete Profile"
+    echo -e "  ${CYAN}0${NC} - Exit"
+    echo ""
+    echo -e "Enter choice: "
+}
+
+set_pointer() {
+    echo -e "Current: ${GREEN}$POINTER${NC}/10"
+    echo "Enter pointer speed (1-10, 5=default): "
+    read value
+    if [[ "$value" =~ ^[1-9]$ ]] || [ "$value" = "10" ]; then
+        POINTER=$value
+        echo -e "${GREEN}Pointer speed set to $POINTER${NC}"
+    else
+        echo -e "${RED}Invalid value${NC}"
+    fi
+}
+
+set_scroll() {
+    echo -e "Current: ${GREEN}$SCROLL${NC}/10"
+    echo "Enter scroll speed (1-10, 5=default): "
+    read value
+    if [[ "$value" =~ ^[1-9]$ ]] || [ "$value" = "10" ]; then
+        SCROLL=$value
+        echo -e "${GREEN}Scroll speed set to $SCROLL${NC}"
+    else
+        echo -e "${RED}Invalid value${NC}"
+    fi
+}
+
+set_accel() {
+    echo -e "Current: ${GREEN}$ACCEL${NC}/100"
+    echo "Enter acceleration (0-100, 50=default): "
+    read value
+    if [[ "$value" =~ ^[0-9]+$ ]] && [ "$value" -le 100 ]; then
+        ACCEL=$value
+        echo -e "${GREEN}Acceleration set to $ACCEL${NC}"
+    else
+        echo -e "${RED}Invalid value${NC}"
+    fi
+}
+
+toggle_natural() {
+    if [ "$NATURAL_SCROLL" = "1" ]; then
+        NATURAL_SCROLL=0
+        echo -e "${GREEN}Natural scroll disabled${NC}"
+    else
+        NATURAL_SCROLL=1
+        echo -e "${GREEN}Natural scroll enabled${NC}"
+    fi
+}
+
+save_profile() {
+    echo "Enter profile name: "
+    read name
+    if [ -n "$name" ]; then
+        echo "POINTER=$POINTER SCROLL=$SCROLL ACCEL=$ACCEL NATURAL_SCROLL=$NATURAL_SCROLL" > "$PROFILE_DIR/${name}.conf"
+        echo -e "${GREEN}Profile '$name' saved${NC}"
+    fi
+}
+
+load_profile() {
+    profiles=$(ls "$PROFILE_DIR"/*.conf 2>/dev/null | xargs -n1 basename | sed 's/.conf$//')
+    if [ -z "$profiles" ]; then
+        echo -e "${RED}No profiles found${NC}"
+        return
+    fi
+    echo "Available profiles:"
+    echo "$profiles" | nl
+    echo "Enter profile name: "
+    read name
+    if [ -f "$PROFILE_DIR/${name}.conf" ]; then
+        source "$PROFILE_DIR/${name}.conf"
+        echo -e "${GREEN}Profile '$name' loaded${NC}"
+    else
+        echo -e "${RED}Profile not found${NC}"
+    fi
+}
+
+delete_profile() {
+    profiles=$(ls "$PROFILE_DIR"/*.conf 2>/dev/null | xargs -n1 basename | sed 's/.conf$//')
+    if [ -z "$profiles" ]; then
+        echo -e "${RED}No profiles found${NC}"
+        return
+    fi
+    echo "Available profiles:"
+    echo "$profiles" | nl
+    echo "Enter profile name to delete: "
+    read name
+    if [ -f "$PROFILE_DIR/${name}.conf" ]; then
+        rm "$PROFILE_DIR/${name}.conf"
+        echo -e "${GREEN}Profile '$name' deleted${NC}"
+    else
+        echo -e "${RED}Profile not found${NC}"
+    fi
+}
+
+# Main loop
+while true; do
+    show_menu
+    read choice
+    case $choice in
+        1) set_pointer ;;
+        2) set_scroll ;;
+        3) set_accel ;;
+        4) toggle_natural ;;
+        5) apply_settings ;;
+        6) save_config ;;
+        7) save_profile ;;
+        8) load_profile ;;
+        9) delete_profile ;;
+        0) echo "Goodbye!"; exit 0 ;;
+        *) echo -e "${RED}Invalid choice${NC}" ;;
+    esac
+    echo ""
+    echo "Press Enter to continue..."
+    read
+done
